@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.rtb.mapper.AdMapper">
+
+  <!--
+    M2 候选检索：定向过滤与排序全部下推 SQL。
+
+    · 三个维度各 JOIN 一次 ad_target。实测执行计划（200 行规模）：
+      ad 全表扫描当驱动表；t1/t2/t3 走 uk_ad_dim，type=eq_ref、Using index——
+      JOIN 条件同时包含 ad_id + dim_type + dim_value，唯一键三列全等值，
+      每条广告最多命中一条定向，这是当前查询形态下最优的访问方式。
+    · idx_dim_lookup(dim_type, dim_value, ad_id) 是“条件 → 广告”的倒排索引：
+      当优化器改为从定向值出发、或数据规模/驱动表变化时才会用到。
+      不能为了“用上它”去 FORCE INDEX 或删掉唯一键——那是为指标服务，不是为正确性。
+    · 用静态 JOIN 而非 <if> 动态拼接：请求契约保证四个参数必填
+      （Bean Validation 兜住），静态 SQL 执行计划稳定、也更好讲。
+    · ORDER BY a.bid DESC, a.id ASC：二级排序保证并列出价时胜者确定。
+      上游只按 bid 排序，并列时胜者随物理顺序漂移（我们实测复现过：
+      同一请求在重导数据后胜者从 ad 85 变成 ad 5）。
+  -->
+  <select id="findCandidates" resultType="com.rtb.entity.Ad">
+    SELECT a.id, a.advertiser_id, a.title, a.category_code,
+           a.bid, a.daily_budget, a.status
+    FROM ad a
+    JOIN ad_target t1 ON t1.ad_id = a.id AND t1.dim_type = 1 AND t1.dim_value = #{region}
+    JOIN ad_target t2 ON t2.ad_id = a.id AND t2.dim_type = 2 AND t2.dim_value = #{ageBucket}
+    JOIN ad_target t3 ON t3.ad_id = a.id AND t3.dim_type = 3 AND t3.dim_value = #{gender}
+    WHERE a.status = 1
+      AND a.category_code = #{categoryCode}
+    ORDER BY a.bid DESC, a.id ASC
+  </select>
+
+</mapper>

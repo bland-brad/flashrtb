@@ -1,0 +1,82 @@
+# AGENTS.md · flashrtb 学习工作区
+
+## 项目背景
+
+- 目标：**从零实现**一个 RTB 实时竞价引擎。`_references/rtb-bidding-engine`（MIT 开源）只作蓝图与对照，不整段复制；最终产出能写进简历、能扛面试追问的项目。
+- 学习方式：用户亲手做（读、写、跑、下结论），AI 只发任务卡、追问、review。用户明确要求时才代做，且只做被点名的部分。
+- 用户画像：Java 后端求职者；Redis 有基础，Kafka / 熔断在补课；交流使用中文。
+- 总原则：能讲、能改、有数据。参考项目 M1→M9 的演进注释是理解设计取舍的核心材料。
+
+## 目录结构
+
+```
+flashrtb/
+├── _references/rtb-bidding-engine/   # 上游参考项目，只读蓝图（含完整实现、sql、设计文档）
+├── rtb-engine/                        # 你从零实现的项目（当前不存在，由你创建）
+├── docs/                              # 学习笔记与实验记录
+├── docker-compose.infra.yml           # 过渡参考：仅 Redis + Kafka，缺 MySQL；你的 compose 可用后即可删
+└── AGENTS.md
+```
+
+## 环境（2026-12-04 已清空，待按需重建）
+
+| 项 | 状态 |
+|---|---|
+| JDK 17 / Maven 3.10.2 | 已装 |
+| Docker Desktop | 运行中，VM 内存约 8.3G |
+| 镜像 | `mysql:8.0` / `redis:7-alpine` / `apache/kafka:3.7.0` 本地已有，无需重拉 |
+| 容器 / 数据卷 | **已全部删除**（含 flashrtb-mysql / redis / kafka、rtb 库数据） |
+| 端口 | 3306 / 6379 / 9092 / 8080 均空闲 |
+
+## 重建与开发时的已知坑
+
+- Kafka 单节点 KRaft 三要素：`KAFKA_ADVERTISED_LISTENERS` 必须写 `localhost`（否则宿主应用连不上）；offsets / transaction 副本因子三项必须为 1；`KAFKA_HEAP_OPTS` 控制内存。
+- 容器内 `mysql` 客户端默认 latin1：导入含中文的 SQL 必须加 `--default-character-set=utf8mb4`（错误存储 HEX 以 `C3A5` 开头，正确如 `E5889B...`）。
+- 上游 compose 用 `rtb2-*` 命名并挂载 `./data:ro`，不要照抄；按自己的命名与目录组织。
+- `all-schema.sql` 含 `DROP TABLE`，仅全新库执行；`seed-demo.sql` 是固定主键 INSERT，重跑前先 `TRUNCATE ad_target; TRUNCATE ad;`。
+- 参考实现的二价计费在出价并列时没有确定性 tie-break（`ORDER BY a.bid DESC` 单列），自己实现时应补二级排序并说明理由。
+
+## 实现里程碑
+
+| 里程碑 | 内容 | 过关标准 |
+|---|---|---|
+| M0 环境重建 | 自写全栈 compose（MySQL 8 + Redis 7 + Kafka 3.7） | 三容器 healthy；mysql/redis 可连；命名卷无匿名卷 |
+| M1 可运行骨架 | Spring Boot 3 工程 + health + `/bid` 硬编码返回 | curl 返回固定广告，`hasAd=true` |
+| M2 候选检索 | 表结构 + 定向过滤下推 SQL + MyBatis | 200 广告 / 800 定向；EXPLAIN 走索引 |
+| M3 预算扣减 | 先朴素扣减复现超扣，再用 Lua 原子扣减 | 并发超扣从 N 降到 0（有数据） |
+| M4 二价计费 | Vickrey + fall-through 逐候选扣减 | 单候选 / 多候选成交价正确 |
+| M5 韧性 | 超时下沉、熔断、兜底广告 | 停 Redis / MySQL 各有明确收敛路径 |
+| M6 事件旁路 | Kafka 三消费组 + `processed_event` 幂等 | 重复投递只生效一次 |
+| M7 明细异步落库 | 有界队列 + 攒批刷盘 | 主链路不阻塞，队列满丢弃 |
+| M8 Sentinel | 自写熔断替换为 Sentinel | 同一故障演练对比开闸 / 自愈 |
+| M9 压测与优化 | 基线 + 2-3 个可验证优化 + A/B | 每个数字可溯源到实验 |
+
+## 协作规则
+
+1. **学习以用户动手为主**：读代码、写代码、跑实验、下结论都由用户完成；AI 只发任务卡、追问、纠偏，不代读、不代写、不代跑。用户明确说「帮我执行 / 帮我写」时才接手，且只做被点名的部分。
+2. **服务由用户启停**：容器启动/停止、应用运行、构建等操作先给命令清单，不代跑；用户明确说「你来」才执行。
+3. **学习循环固定**：用户先读/先做 → 用自己的话复述 → AI 追问挖坑 → 跑实验验证。复述不过关不进入下一步。
+4. **结论必须有证据**：性能与正确性结论只能来自实测（压测、日志、EXPLAIN、curl 输出），禁止「理论上更快」。
+5. **只读边界**：`_references/` 不做任何修改；所有实现发生在自己创建的项目目录。
+6. **git**：只在用户明确要求时提交；提交信息用中文。
+7. **语言风格**：代码注释与文档用中文，解释 why 而不只是 what。
+8. **开源合规**：保留参考项目的 MIT 与版权声明（见 `_references/.../LICENSE`）；简历表述为「参考开源实现独立开发」，不称照抄。
+
+## 当前进度（2026-12-05）
+
+- 已切换到「从零实现」模式：工作副本 `rtb-engine/` 已删除；容器与数据卷已全部清空。
+- 上一轮已验收过的行为基线（供实现时对照）：`/bid` → `hasAd=true` / `fallback=false` / `priceMode=1`；Redis 预算以「分」存储并原子扣减；Kafka 三消费组 lag=0；`bid_log` / `billing_event` / `processed_event` / `bid_stat_hourly` / `ad_freq` 均有落库。
+- **M0 已完成**：自写 `rtb-engine/docker-compose.yml`（MySQL 8.0.46 / Redis 7 / Kafka 3.7 KRaft），三容器 healthy、仅命名卷；连通性验证通过。踩坑记录：Kafka 镜像声明了 `/etc/kafka/secrets`、`/mnt/shared/config` 两个 VOLUME，需显式覆盖否则产生匿名卷；Compose 重建默认复用匿名卷，需全新创建或 `-V`。
+- M0 复述题与参考答案见 `docs/M0-环境重建.md`。
+- **M1 已完成**：`rtb-engine/` Spring Boot 3.2.5 骨架（web / validation / actuator，无 Lombok）；`/bid` 硬编码契约验证通过（`priceMode=0`、`hasAd=true`、空 body 400）；根目录 `.gitignore` 忽略 `_references/` 与 `target/`。复述题与参考答案见 `docs/M1-可运行骨架.md`。
+- **M2 已完成**：`ad` / `ad_target`（200 / 800），倒排索引 `idx_dim_lookup` + 唯一键 `uk_ad_dim`，MyBatis 检索下推与确定性二级排序。实测：age=28 命中 5 条、胜者稳定 ad 6（并列 0.75）；age=50 空结果；`EXPLAIN` 走 `uk_ad_dim` 的 `eq_ref`（非倒排索引，原因见文档）。技术与追问见 `docs/M2-候选检索.md`。
+- 下一步：M3 —— Redis 预算扣减（先朴素实现复现并发超扣，再 Lua 原子化）。
+
+## 参考代码地图（上游，只读）
+
+- `_references/rtb-bidding-engine/src/main/java/com/rtb/service/BidService.java` — 主链路
+- `_references/rtb-bidding-engine/src/main/java/com/rtb/service/BudgetService.java` — Lua 扣预算
+- `_references/rtb-bidding-engine/src/main/java/com/rtb/service/BidDetailBuffer.java` — 异步落库
+- `_references/rtb-bidding-engine/src/main/java/com/rtb/consumer/` — 三个消费组
+- `_references/rtb-bidding-engine/sql/all-schema.sql` — 7 张表权威 DDL
+- `_references/rtb-bidding-engine/数据库设计说明.md` — 数据分级与表设计

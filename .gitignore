@@ -1,0 +1,16 @@
+# 上游参考项目（自带 .git，只读蓝图，不纳入本仓库）
+_references/
+
+# 构建产物
+target/
+**/target/
+*.class
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 系统文件与日志
+.DS_Store
+*.log

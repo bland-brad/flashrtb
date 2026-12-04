@@ -1,0 +1,134 @@
+# RTB 竞价引擎 · 本地中间件（M0）
+#
+# 用法：
+#   docker compose up -d        # 拉起 MySQL + Redis + Kafka
+#   docker compose ps           # 三个服务都应显示 healthy
+#   docker compose down         # 停止（保留数据卷）
+#   docker compose down -v      # 停止并删除数据卷（慎用）
+#
+# 约定：中间件由人工启停；应用跑在宿主（mvn spring-boot:run）。
+name: flashrtb
+
+services:
+
+  # ---------------------------------------------------------------------
+  # MySQL 8.0 —— 广告 / 定向 / 竞价明细 / 计费事件 / 小时汇总
+  # 仅本地演示：root 空密码，切勿用于任何非本地环境。
+  # ---------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: flashrtb-mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_ROOT_HOST: "%"
+      MYSQL_DATABASE: rtb
+      TZ: Asia/Shanghai
+    command:
+      # 统一 utf8mb4：否则中文写入/读取会出现双重编码
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      # 为后续 LOAD DATA LOCAL INFILE 造数预留
+      - --local-infile=1
+      - --max-connections=500
+      # 压测时缓冲池固定，避免默认 128M 下频繁刷盘
+      - --innodb-buffer-pool-size=512M
+      # 慢查询日志：阶段 3/4 定位 SQL 瓶颈用
+      - --slow-query-log=1
+      - --long-query-time=0.1
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  # ---------------------------------------------------------------------
+  # Redis 7 —— 预算余额 / Lua 原子扣减
+  # noeviction：预算 key 不允许被淘汰；内存 512M 足够演示规模。
+  # 持久化选择：关闭 AOF、保留默认 RDB 快照——
+  #   预算丢了可由 warmBudgets 从 MySQL 重新播种，但重启后当日计数不丢更省事。
+  #   若阶段 9 压测发现 RDB 刷盘抖动影响 P99，再关掉快照。
+  # ---------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: flashrtb-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command:
+      - redis-server
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "no"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ---------------------------------------------------------------------
+  # Kafka 3.7 —— 竞价事件旁路（KRaft 单节点，不依赖 ZooKeeper）
+  #
+  # 两个关键点：
+  # 1) ADVERTISED_LISTENERS 必须写 localhost：broker 会把该地址广播给客户端，
+  #    写容器内主机名会导致宿主应用拿到不可达地址，报
+  #    "Connection to node -1 could not be established"。
+  # 2) 单节点副本因子必须为 1：只有 1 个 broker 时，副本因子 > 1 的主题
+  #    无法分配 leader，写入报 NOT_ENOUGH_REPLICAS。
+  # ---------------------------------------------------------------------
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: flashrtb-kafka
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+    environment:
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://localhost:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      # 宿主 Docker VM 8G 内存，broker 堆控制在 768M 以内
+      KAFKA_HEAP_OPTS: "-Xmx768M -Xms256M"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    # 镜像声明了 /etc/kafka/secrets 与 /mnt/shared/config 两个 VOLUME，
+    # 不显式覆盖时 Docker 会为它们创建匿名卷（哈希名、难清理）。
+    # 本项目不用这两处，用 tmpfs 覆盖阻断匿名卷。
+    tmpfs:
+      - /etc/kafka/secrets
+      - /mnt/shared/config
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 30s
+
+# 显式命名数据卷：避免 docker 自动生成的匿名卷（哈希名）难以识别和清理
+volumes:
+  mysql-data:
+    name: flashrtb-mysql-data
+  redis-data:
+    name: flashrtb-redis-data
+  kafka-data:
+    name: flashrtb-kafka-data
