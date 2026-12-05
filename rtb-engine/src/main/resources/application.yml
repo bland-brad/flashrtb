@@ -17,12 +17,23 @@ spring:
       minimum-idle: 5
       connection-timeout: 3000
 
+  data:
+    redis:
+      # 本地 Docker 容器 flashrtb-redis，无密码
+      host: 127.0.0.1
+      port: 6379
+
 mybatis:
   mapper-locations: classpath:mapper/*.xml
   configuration:
     # 列名下划线 -> 属性驼峰（advertiser_id -> advertiserId）
     map-underscore-to-camel-case: true
     log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+# M3 实验开关：naive（故意留并发窗口）| lua（原子扣减）；启动时读取，切换需重启
+rtb:
+  budget:
+    mode: lua
 
 management:
   endpoints:

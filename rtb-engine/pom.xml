@@ -55,6 +55,12 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!-- Redis：预算扣减（M3） -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

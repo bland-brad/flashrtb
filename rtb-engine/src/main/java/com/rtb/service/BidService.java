@@ -13,13 +13,13 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * M2：真实候选检索。
+ * M2：真实候选检索；M3：胜者预算扣减。
  *
  * <p>过滤与排序已下推 SQL（{@link AdMapper#findCandidates}），这一层只做三件事：
  * 请求值 -> 定向值映射、实体 -> DTO 转换、计数与 topN 截断。
  *
- * <p>预算扣减（M3）与二价（M4）尚未引入：priceMode=0，payPrice=最高出价（一价）。
- * 空结果如实返回 hasAd=false；兜底广告是 M5 的事。
+ * <p>M3 语义：只尝试胜者扣预算，余额不足则本次不成交（fall-through 是 M4、
+ * 兜底广告是 M5）。二价尚未引入：priceMode=0，payPrice=最高出价（一价）。
  */
 @Service
 public class BidService {
@@ -28,9 +28,11 @@ public class BidService {
     private static final int TOP_N = 10;
 
     private final AdMapper adMapper;
+    private final BudgetService budgetService;
 
-    public BidService(AdMapper adMapper) {
+    public BidService(AdMapper adMapper, BudgetService budgetService) {
         this.adMapper = adMapper;
+        this.budgetService = budgetService;
     }
 
     public BidResult bid(BidRequest req) {
@@ -57,6 +59,18 @@ public class BidService {
 
         // SQL 已按 bid DESC, id ASC 排序，第一条即胜者
         Ad winner = candidates.get(0);
+
+        // M3：只尝试胜者；naive/lua 由 rtb.budget.mode 分发（启动时读取）
+        boolean deducted = budgetService.deduct(
+                winner.getId(), winner.getDailyBudget(), winner.getBid());
+        if (!deducted) {
+            // M4 换下一候选，M5 兜底；M3 先如实返回空
+            r.setHasAd(false);
+            r.setWinner(null);
+            r.setPayPrice(null);
+            return r;
+        }
+
         r.setHasAd(true);
         r.setWinner(toAdInfo(winner));
         r.setPayPrice(winner.getBid());
