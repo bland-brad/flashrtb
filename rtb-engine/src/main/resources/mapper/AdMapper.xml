@@ -19,9 +19,11 @@
     · ORDER BY a.bid DESC, a.id ASC：二级排序保证并列出价时胜者确定。
       上游只按 bid 排序，并列时胜者随物理顺序漂移（我们实测复现过：
       同一请求在重导数据后胜者从 ad 85 变成 ad 5）。
+    · M5 双闸：hint 让 MySQL 服务端在 800ms 中断本 SELECT（给收尾留约 200ms）；
+      timeout="1" 是客户端保险丝（单位秒、下限 1），hint 被忽略时的最后防线。
   -->
-  <select id="findCandidates" resultType="com.rtb.entity.Ad">
-    SELECT a.id, a.advertiser_id, a.title, a.category_code,
+  <select id="findCandidates" timeout="1" resultType="com.rtb.entity.Ad">
+    SELECT /*+ MAX_EXECUTION_TIME(800) */ a.id, a.advertiser_id, a.title, a.category_code,
            a.bid, a.daily_budget, a.status
     FROM ad a
     JOIN ad_target t1 ON t1.ad_id = a.id AND t1.dim_type = 1 AND t1.dim_value = #{region}

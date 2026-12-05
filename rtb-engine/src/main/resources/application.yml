@@ -15,13 +15,16 @@ spring:
       pool-name: rtbHikari
       maximum-pool-size: 20
       minimum-idle: 5
-      connection-timeout: 3000
+      # M5：拿连接阶段的硬上限；默认 3000 会让请求在拿连接时就破 1s 预算
+      connection-timeout: 1000
 
   data:
     redis:
       # 本地 Docker 容器 flashrtb-redis，无密码
       host: 127.0.0.1
       port: 6379
+      # M5：Lettuce 命令超时；不配时默认 60s，Redis 卡住会拖垮整条链路
+      timeout: 200ms
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
@@ -29,6 +32,8 @@ mybatis:
     # 列名下划线 -> 属性驼峰（advertiser_id -> advertiserId）
     map-underscore-to-camel-case: true
     log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+    # M5：客户端保险丝（单位秒），全局兜底；热路径语句由 XML 的 timeout 单独收紧
+    default-statement-timeout: 3
 
 # M3 实验开关：naive（故意留并发窗口）| lua（原子扣减）；启动时读取，切换需重启
 rtb:
@@ -36,6 +41,17 @@ rtb:
     mode: lua
   # M4：二价计费的最小加价（元）
   min-increment: 0.01
+  # M5：整链时间预算，检查点 4 接入 BidService 的 deadline
+  timeout:
+    total-ms: 1000
+  # M5：按依赖隔离的熔断器（DB / Redis 各一个实例）
+  circuit-breaker:
+    failure-threshold: 5
+    cooldown-ms: 5000
+  # M5：兜底广告；enabled=false 复现空广告做 A/B，force=true 全量演示
+  fallback:
+    enabled: true
+    force: false
 
 management:
   endpoints:
