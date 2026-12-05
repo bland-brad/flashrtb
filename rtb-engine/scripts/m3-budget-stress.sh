@@ -23,8 +23,8 @@ OUT=/tmp/m3_${MODE}.jsonl
 URL=http://127.0.0.1:8080/bid
 BODY='{"slotCode":"slot-01","region":"110000","age":28,"gender":1,"categoryCode":"travel"}'
 
-echo "== M3 实验（$MODE）：$REQS 请求 / $CONC 并发 =="
-echo "提示：确认应用当前模式为 $MODE，否则标注与现象不符"
+echo "== M3 实验（${MODE}）：${REQS} 请求 / ${CONC} 并发 =="
+echo "提示：确认应用当前模式为 ${MODE}，否则标注与现象不符"
 
 # 预检：应用与依赖健康才开跑（Redis 挂掉时 health 返回 503）
 curl -sf http://127.0.0.1:8080/actuator/health >/dev/null \

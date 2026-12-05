@@ -13,7 +13,7 @@
 flashrtb/
 ├── _references/rtb-bidding-engine/   # 上游参考项目，只读蓝图（含完整实现、sql、设计文档）
 ├── rtb-engine/                        # 从零实现的项目：Spring Boot 3.2.5 + 自写全栈 compose + scripts/ 压测脚本
-├── docs/                              # 学习笔记与实验记录（M0–M3）
+├── docs/                              # 学习笔记与实验记录（M0–M4）
 ├── .gitignore                         # 忽略 _references/ 与 target/
 └── AGENTS.md
 ```
@@ -71,7 +71,7 @@ flashrtb/
 - **M1 已完成**：`rtb-engine/` Spring Boot 3.2.5 骨架（web / validation / actuator，无 Lombok）；`/bid` 硬编码契约验证通过（`priceMode=0`、`hasAd=true`、空 body 400）；根目录 `.gitignore` 忽略 `_references/` 与 `target/`。复述题与参考答案见 `docs/M1-可运行骨架.md`。
 - **M2 已完成**：`ad` / `ad_target`（200 / 800），倒排索引 `idx_dim_lookup` + 唯一键 `uk_ad_dim`，MyBatis 检索下推与确定性二级排序。实测：age=28 命中 5 条、胜者稳定 ad 6（并列 0.75）；age=50 空结果；`EXPLAIN` 走 `uk_ad_dim` 的 `eq_ref`（非倒排索引，原因见文档）。技术与追问见 `docs/M2-候选检索.md`。
 - **M3 实验完成（复述待答）**：接入 `spring-boot-starter-data-redis`；金额以分存、key 按天分桶（`budget:` / `spent:`，SET NX 播种 + 2 天 TTL）；naive 与 Lua 双实现由 `rtb.budget.mode` 分发（启动时读取，配错 fail-fast）；胜者扣减失败则本次 `hasAd=false`（fall-through 属 M4）。压测脚本 `rtb-engine/scripts/m3-budget-stress.sh`（健康预检 + 自动重置起点 + 对照理论值判定）。实测：naive 200/20 两轮超扣（20 次 / 余额 -500 分；14 次 / -50 分），500/50 反而不触发（竞态依赖到达时序）；lua 三组（含 500/50）全部 13 次 / 余额 25 分 / spent 975 分，连跑一致。数据、坑位与复述参考答案见 `docs/M3-预算扣减.md`。
-- 下一步：M4 —— 二价计费（Vickrey）+ fall-through 逐候选扣减；先完成 M3 复述三题再进入。
+- 下一步：M4 —— 二价计费（Vickrey）+ fall-through 逐候选扣减；教程见 `docs/M4-二价计费-教程.md`。M3 实验数据已录（naive 20 次/-500 分 vs lua 13 次/25 分），复述三题待答。
 
 ## 参考代码地图（上游，只读）
 
