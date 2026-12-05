@@ -34,6 +34,8 @@ mybatis:
 rtb:
   budget:
     mode: lua
+  # M4：二价计费的最小加价（元）
+  min-increment: 0.01
 
 management:
   endpoints:

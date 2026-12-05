@@ -18,7 +18,7 @@ flashrtb/
 └── AGENTS.md
 ```
 
-## 环境（2026-12-05 在用）
+## 环境（2026-12-06 在用）
 
 | 项 | 状态 |
 |---|---|
@@ -62,16 +62,15 @@ flashrtb/
 7. **语言风格**：代码注释与文档用中文，解释 why 而不只是 what。
 8. **开源合规**：保留参考项目的 MIT 与版权声明（见 `_references/.../LICENSE`）；简历表述为「参考开源实现独立开发」，不称照抄。
 
-## 当前进度（2026-12-05）
+## 当前进度（2026-12-06）
 
-- 已切换到「从零实现」模式：工作副本 `rtb-engine/` 已删除；容器与数据卷已全部清空。
-- 上一轮已验收过的行为基线（供实现时对照）：`/bid` → `hasAd=true` / `fallback=false` / `priceMode=1`；Redis 预算以「分」存储并原子扣减；Kafka 三消费组 lag=0；`bid_log` / `billing_event` / `processed_event` / `bid_stat_hourly` / `ad_freq` 均有落库。
 - **M0 已完成**：自写 `rtb-engine/docker-compose.yml`（MySQL 8.0.46 / Redis 7 / Kafka 3.7 KRaft），三容器 healthy、仅命名卷；连通性验证通过。踩坑记录：Kafka 镜像声明了 `/etc/kafka/secrets`、`/mnt/shared/config` 两个 VOLUME，需显式覆盖否则产生匿名卷；Compose 重建默认复用匿名卷，需全新创建或 `-V`。
 - M0 复述题与参考答案见 `docs/M0-环境重建.md`。
 - **M1 已完成**：`rtb-engine/` Spring Boot 3.2.5 骨架（web / validation / actuator，无 Lombok）；`/bid` 硬编码契约验证通过（`priceMode=0`、`hasAd=true`、空 body 400）；根目录 `.gitignore` 忽略 `_references/` 与 `target/`。复述题与参考答案见 `docs/M1-可运行骨架.md`。
 - **M2 已完成**：`ad` / `ad_target`（200 / 800），倒排索引 `idx_dim_lookup` + 唯一键 `uk_ad_dim`，MyBatis 检索下推与确定性二级排序。实测：age=28 命中 5 条、胜者稳定 ad 6（并列 0.75）；age=50 空结果；`EXPLAIN` 走 `uk_ad_dim` 的 `eq_ref`（非倒排索引，原因见文档）。技术与追问见 `docs/M2-候选检索.md`。
 - **M3 实验完成（复述待答）**：接入 `spring-boot-starter-data-redis`；金额以分存、key 按天分桶（`budget:` / `spent:`，SET NX 播种 + 2 天 TTL）；naive 与 Lua 双实现由 `rtb.budget.mode` 分发（启动时读取，配错 fail-fast）；胜者扣减失败则本次 `hasAd=false`（fall-through 属 M4）。压测脚本 `rtb-engine/scripts/m3-budget-stress.sh`（健康预检 + 自动重置起点 + 对照理论值判定）。实测：naive 200/20 两轮超扣（20 次 / 余额 -500 分；14 次 / -50 分），500/50 反而不触发（竞态依赖到达时序）；lua 三组（含 500/50）全部 13 次 / 余额 25 分 / spent 975 分，连跑一致。数据、坑位与复述参考答案见 `docs/M3-预算扣减.md`。
-- 下一步：M4 —— 二价计费（Vickrey）+ fall-through 逐候选扣减；教程见 `docs/M4-二价计费-教程.md`。M3 实验数据已录（naive 20 次/-500 分 vs lua 13 次/25 分），复述三题待答。
+- **M4 已完成（复述待答）**：二价定价 `min(自价, 次高 + 最小加价)` 抽为纯函数 `calcPrice`（4 个 JUnit 用例，断言用 compareTo）；配置 `rtb.min-increment=0.01`；BidService 改为逐候选循环、扣成交价 price、成功 `priceMode=1`，扣不动顺延下一候选（fall-through），全部扣不动才 `hasAd=false`。实验四场景全达标：常规 winner=6/payPrice=0.51、fall-through winner=46/payPrice=0.31、单候选 winner=6/payPrice=0.75、全失败 hasAd=false；实验后数据已恢复（bid=0.75/status=1、当日 key 清空）。两个实验发现：教程场景 1 须先下架 126/166（同为 0.75，否则次高变 0.75）；DEL budget 后 Lua 重播种会将 spent 一并归零，验收按增量。技术与复述参考答案见 `docs/M4-二价计费.md`。
+- 下一步：M5 —— 韧性（超时下沉、熔断、兜底广告）。M3、M4 的复述参考答案均已写入各自文档，待自述验收。
 
 ## 参考代码地图（上游，只读）
 
