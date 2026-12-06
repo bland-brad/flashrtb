@@ -9,8 +9,8 @@ import com.rtb.entity.Ad;
 import com.rtb.entity.BidLog;
 import com.rtb.mapper.AdMapper;
 import com.rtb.mq.BidEventPublisher;
+import com.rtb.resilience.BreakerGate;
 import com.rtb.resilience.BreakerOpenException;
-import com.rtb.resilience.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -34,6 +34,9 @@ import java.util.UUID;
  *
  * <p>M7 语义：每个返回出口再入队一条竞价明细（本地有界队列，满了丢弃），
  * 主链路只付一次 offer 成本，明细构造/入队失败不影响竞价返回。
+ *
+ * <p>M8 语义：熔断从自写 CircuitBreaker 改为 BreakerGate 抽象，
+ * impl=local 沿用 M5 实现做基线，impl=sentinel 走 Sentinel 慢调用比例熔断。
  */
 @Service
 public class BidService {
@@ -48,8 +51,8 @@ public class BidService {
     private final FallbackService fallbackService;
     private final BidEventPublisher bidEventPublisher;
     private final BidDetailBuffer bidDetailBuffer;
-    private final CircuitBreaker dbBreaker;
-    private final CircuitBreaker redisBreaker;
+    private final BreakerGate dbBreaker;
+    private final BreakerGate redisBreaker;
     private final BigDecimal minIncrement;
     private final long totalTimeoutMs;
 
@@ -58,8 +61,8 @@ public class BidService {
                       FallbackService fallbackService,
                       BidEventPublisher bidEventPublisher,
                       BidDetailBuffer bidDetailBuffer,
-                      @Qualifier("dbBreaker") CircuitBreaker dbBreaker,
-                      @Qualifier("redisBreaker") CircuitBreaker redisBreaker,
+                      @Qualifier("dbBreaker") BreakerGate dbBreaker,
+                      @Qualifier("redisBreaker") BreakerGate redisBreaker,
                       @Value("${rtb.min-increment:0.01}") BigDecimal minIncrement,
                       @Value("${rtb.timeout.total-ms:1000}") long totalTimeoutMs) {
         this.adMapper = adMapper;
@@ -71,6 +74,7 @@ public class BidService {
         this.redisBreaker = redisBreaker;
         this.minIncrement = minIncrement;
         this.totalTimeoutMs = totalTimeoutMs;
+        log.info("熔断实现: db={}, redis={}", dbBreaker.impl(), redisBreaker.impl());
     }
 
     public BidResult bid(BidRequest req) {

@@ -13,7 +13,7 @@
 flashrtb/
 ├── _references/rtb-bidding-engine/   # 上游参考项目，只读蓝图（含完整实现、sql、设计文档）
 ├── rtb-engine/                        # 从零实现的项目：Spring Boot 3.2.5 + compose + sql + scripts/ 压测脚本
-├── docs/                              # 学习笔记与实验记录（M0–M7）
+├── docs/                              # 学习笔记与实验记录（M0–M8）
 ├── .gitignore                         # 忽略 _references/ 与 target/
 └── AGENTS.md
 ```
@@ -26,7 +26,7 @@ flashrtb/
 | Docker Desktop | 运行中，VM 内存约 8.3G |
 | 镜像 | `mysql:8.0` / `redis:7-alpine` / `apache/kafka:3.7.0` 本地已有，无需重拉 |
 | 容器 / 数据卷 | flashrtb-mysql / flashrtb-redis / flashrtb-kafka 三容器 healthy、仅命名卷；`rtb` 库含 ad/ad_target（200/800）与 M6 四张消费表；Kafka 主题 `bid_event` 3 分区 |
-| 当前数据状态 | M7 实验后：billing_event=2130 / processed_event=6390 / impressions=2130 / ad_freq.cnt=2130 / bid_log=200（压测共 2120 请求，留存最后一轮明细）；当日预算 key 已清空（下次请求按种子重新播种）；8080 应用未运行 |
+| 当前数据状态 | M8 实验后：billing_event=2291 / processed_event=6873（=2291×3）/ ad_freq 计数和=2291 / bid_log=307（M8 演练约 161 请求；停 MySQL 窗口明细刷盘失败丢批，故 bid_log 少于事件数）；当日预算 key 已清空（下次请求按种子重新播种）；8080 应用未运行 |
 | 端口 | 3306 / 6379 / 9092 由容器映射；8080 应用端口（当前应用未运行） |
 
 ## 重建与开发时的已知坑
@@ -81,8 +81,9 @@ flashrtb/
 - **M5 已完成（复述待答）**：三层超时落地（Hikari `connection-timeout=1000` / MyBatis 全局 `default-statement-timeout=3` + 热路径 XML `timeout="1"` / SQL hint `MAX_EXECUTION_TIME(800)` / Redis `200ms`）。自写熔断器 `CircuitBreaker`（TDD 6 单测；`enter()` 在 try 外、短路不计数、HALF_OPEN 单探针、时钟注入）+ `ResilienceConfig` 按依赖隔离双实例（DB / Redis）；`FallbackService`（`fallback:ad` 启动 SET NX 播种、无 TTL、读失败/坏 JSON 回退进程内静态常量、`enabled/force` 开关，Mockito 5 单测）；BidService 重构（`nanoTime` deadline、双熔断、六失败出口统一收敛 `buildFallback`，余额不足 false 继续 fall-through）。实测：单测 16/16；SLEEP+hint 对照 2.06s(返回 0) vs 0.86s(返回 1 被中断)；停 MySQL req1–5 各 ~1.01s（Hikari 1000ms 精确生效）、req6 起 4–5ms 熔断短路；停 Redis 因连接 RST 全程 fast-fail ~5ms（教程预期 200ms 不成立：200ms 是「连接存活但不响应」上限）；A/B `enabled=false` 空广告率 100% vs 兜底开启 0%；`force=true` 全量兜底不计费；32 次演练请求全部 200，每场恢复首探针即成功。副产物：ad6 当日预算累计耗尽后 fall-through 至 ad46（非故障，日志无熔断记录；如需恢复基线 `DEL budget:6:<yyyyMMdd>`）。四张数据表、偏差分析与 §5 三题参考答案见 `docs/M5-韧性-实验记录.md`。
 - **M6 已完成（复述待答）**：Kafka 三消费组 + `processed_event(event_id, grp)` 幂等；`max.block.ms=200` 修复 send 元数据阻塞；新增 `DefaultErrorHandler`（2s × 30 退避，耗尽日志跳过）。实测：两轮重放第二轮零变化；停 Kafka 主链路 ~215ms 收敛、窗口事件全丢；失败重投演练（改名 billing_event）重试 3 次后恢复成功、无重复行。实验记录见 `docs/M6-事件旁路-实验记录.md`。
 - **M7 已完成（复述待答）**：`BidDetailBuffer`（`ArrayBlockingQueue(10000)` + daemon 刷盘线程；batchSize=500 / flushMs=200 先到先刷，停留预算从第一条起算；offer 满即丢 + dropped 采样日志；失败整批丢弃不卡后续；destroy 先 join(3s) 再 drain）；BidService 三段计时（candidateCost / billCost / costMs）+ `done()` 统一出口入队；JDBC URL 加 `rewriteBatchedStatements=true`；`rtb.detail.sync-insert` 开关做 A/B；脚本 `scripts/m7-detail-stress.sh`。实测：干净 A/B（每轮重置预算）27.6/166.4ms vs 19.1/146.2ms，均 200/200 行；1000 请求分 14 批（~200ms 节奏，333 req/s 攒不满 500，batch-size 只是上限）；cap=10 实验 100/100 请求全 200、dropped=2、WARN 采样 1 条（队列持续满的前提是刷盘停摆，非常态）；SIGTERM 后 670ms 停机、bid_log=100/100（drain 生效）；M6 旁路零缺口（2130 事件 / 6390=2130×3）。记录与复述参考答案见 `docs/M7-明细异步落库-实验记录.md`。
-- 下一步：M8 —— 自写熔断替换为 Sentinel（同一故障演练对比开闸 / 自愈）；任务卡与教程待发。
-- M3-M7 复述参考答案已入 docs（M3-M5 见 `docs/复述-M3-M4-M5.md`，M6 见 `docs/复述-M6.md`，M7 见实验记录 §8）；AI 代答，口头自述与抽查仍待做（含检查点 1–4 的记账问题）。
+- **M8 已完成（复述待答）**：新增 `BreakerGate` 抽象（`local` 纯委托 M5 `CircuitBreaker` 作 A/B 基线；`sentinel` 走 `SentinelBreakerGate`：entry/exit 圈 RT、`Tracer.traceEntry` 埋点、`BlockException → BreakerOpenException`），`SentinelRuleConfig` 仅在 `impl=sentinel` 时装载 `db:candidates` 800ms / `redis:budget` 100ms 两条慢调用比例规则（比例 0.5、窗口 1s、`timeWindow` 5s），`impl` 一键切换；只引 sentinel-core 1.8.6。实测：停 MySQL 并发 20——前 10 个 ~1.01s、后 10 个 6–23ms 短路（local 同形态 2–7ms），冷却后 5 并发仅 1 个探针放行（半开单探针），恢复自愈 7.4s（local 3.2s，均受 5s 窗口支配）；停 Redis——sentinel 23 次 fast-fail、**0 次开闸**（慢调用比例对 RST 无感，策略应换异常数/比例），local 连续 5 次失败即开闸（3–10ms、其余 15 次短路）；隔离性双向验证通过。噪声与数据表变化见 `docs/M8-Sentinel熔断-实验记录.md`。
+- 下一步：M9 —— 压测与优化（基线 + 2-3 个可验证优化 + A/B，每个数字可溯源到实验）。
+- M3-M8 复述参考答案已入 docs（M3-M5 见 `docs/复述-M3-M4-M5.md`，M6 见 `docs/复述-M6.md`，M7 见实验记录 §8，M8 见实验记录 §5）；AI 代答，口头自述与抽查仍待做（含检查点 1–4 的记账问题）。
 
 ## 本项目代码地图
 
@@ -91,7 +92,7 @@ flashrtb/
 - `entity/BidLog` — bid_log 行映射
 - `service/BudgetService` — Redis 扣减（naive / Lua 双实现开关）
 - `service/FallbackService` — 兜底广告（enabled / force）
-- `resilience/` — 自写 CircuitBreaker + 按依赖隔离的双实例配置
+- `resilience/` — M8 BreakerGate 熔断抽象（local = M5 自写 CircuitBreaker 基线 / sentinel = Sentinel 慢调用比例）+ `SentinelRuleConfig` 规则装载 + 按依赖隔离的双实例装配
 - `mq/BidEventPublisher`、`config/KafkaTopicConfig`、`config/KafkaErrorHandlerConfig`
 - `consumer/` — billing-recon / hourly-preagg / freq-antifraud 三个消费组
 - `sql/schema.sql`（全量）、`sql/seed.sql`、`sql/m6-consumer-tables.sql`（增量）、`sql/m7-bid-log.sql`（增量）

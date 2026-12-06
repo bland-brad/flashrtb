@@ -67,6 +67,13 @@
       <artifactId>spring-kafka</artifactId>
     </dependency>
 
+    <!-- M8：Sentinel 熔断（慢调用比例）。只引 core：不接 dashboard / transport / AspectJ，规则全在代码里装载 -->
+    <dependency>
+      <groupId>com.alibaba.csp</groupId>
+      <artifactId>sentinel-core</artifactId>
+      <version>1.8.6</version>
+    </dependency>
+
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

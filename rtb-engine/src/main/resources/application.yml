@@ -78,10 +78,17 @@ rtb:
   # M5：整链时间预算，检查点 4 接入 BidService 的 deadline
   timeout:
     total-ms: 1000
-  # M5：按依赖隔离的熔断器（DB / Redis 各一个实例）
+  # M5/M8：按依赖隔离的熔断器（DB / Redis 各一个实例）
   circuit-breaker:
-    failure-threshold: 5
-    cooldown-ms: 5000
+    # M8：local = 自写连续失败计数（A/B 基线）；sentinel = 慢调用比例熔断（默认）
+    impl: sentinel
+    failure-threshold: 5      # 仅 local 生效：连续失败 N 次开闸
+    cooldown-ms: 5000         # 熔断冷却；sentinel 装载规则时折算成秒（最小 1s）
+    slow-ratio: 0.5           # sentinel：慢调用占比阈值（0-1）
+    db-slow-rt-ms: 800        # sentinel：DB 慢调用判定阈值，与 SQL hint 对齐
+    redis-slow-rt-ms: 100     # sentinel：Redis 慢调用判定阈值
+    min-request-amount: 5     # sentinel：统计窗口内最小请求数，达不到不判定
+    stat-interval-ms: 1000    # sentinel：统计窗口长度
   # M5：兜底广告；enabled=false 复现空广告做 A/B，force=true 全量演示
   fallback:
     enabled: true
