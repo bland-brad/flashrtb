@@ -26,6 +26,34 @@ spring:
       # M5：Lettuce 命令超时；不配时默认 60s，Redis 卡住会拖垮整条链路
       timeout: 200ms
 
+  kafka:
+    bootstrap-servers: 127.0.0.1:9092
+    producer:
+      # acks=all + 幂等生产者：防重试导致的 broker 侧重复写入
+      acks: all
+      retries: 3
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        linger.ms: 5
+        batch.size: 32768
+        # 关键：send() 在主题元数据不可用时会阻塞等待，默认 60s——
+        # 停 Kafka 时会把 /bid 拖到 60s，fire-and-forget 失效。
+        # 收紧到 200ms：元数据不可用时快速失败，主链路最多多付 200ms。
+        max.block.ms: 200
+    consumer:
+      # 各 @KafkaListener 显式指定 groupId，这里只是兜底默认值
+      group-id: rtb-engine
+      auto-offset-reset: latest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      max-poll-records: 500
+    listener:
+      # 手动提交：业务写成功后再 ack
+      ack-mode: manual_immediate
+
 mybatis:
   mapper-locations: classpath:mapper/*.xml
   configuration:
@@ -41,6 +69,10 @@ rtb:
     mode: lua
   # M4：二价计费的最小加价（元）
   min-increment: 0.01
+  # M6：竞价事件主题与分区数
+  kafka:
+    topic: bid_event
+    partitions: 3
   # M5：整链时间预算，检查点 4 接入 BidService 的 deadline
   timeout:
     total-ms: 1000

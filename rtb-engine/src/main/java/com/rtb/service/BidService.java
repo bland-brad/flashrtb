@@ -2,10 +2,12 @@ package com.rtb.service;
 
 import com.rtb.common.TargetingMapper;
 import com.rtb.dto.AdInfo;
+import com.rtb.dto.BidEvent;
 import com.rtb.dto.BidRequest;
 import com.rtb.dto.BidResult;
 import com.rtb.entity.Ad;
 import com.rtb.mapper.AdMapper;
+import com.rtb.mq.BidEventPublisher;
 import com.rtb.resilience.BreakerOpenException;
 import com.rtb.resilience.CircuitBreaker;
 import org.slf4j.Logger;
@@ -20,11 +22,13 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 竞价主链路：M2 候选检索 → M3 预算扣减 → M4 二价计费 + fall-through → M5 韧性收敛。
+ * 竞价主链路：M2 候选检索 → M3 预算扣减 → M4 二价计费 + fall-through → M5 韧性收敛 → M6 事件旁路。
  *
  * <p>M5 语义：任何依赖故障都收敛到「有广告可返回」——
  * DB 失败/熔断、Redis 失败/熔断、全部预算不足、整链超期，出口全部是 buildFallback。
  * 余额不足（deduct 正常返回 false）不是故障，继续顺延下一候选。
+ *
+ * <p>M6 语义：每个返回出口先发一条竞价事件（fire-and-forget），发送失败不影响竞价结果。
  */
 @Service
 public class BidService {
@@ -37,6 +41,7 @@ public class BidService {
     private final AdMapper adMapper;
     private final BudgetService budgetService;
     private final FallbackService fallbackService;
+    private final BidEventPublisher bidEventPublisher;
     private final CircuitBreaker dbBreaker;
     private final CircuitBreaker redisBreaker;
     private final BigDecimal minIncrement;
@@ -45,6 +50,7 @@ public class BidService {
     public BidService(AdMapper adMapper,
                       BudgetService budgetService,
                       FallbackService fallbackService,
+                      BidEventPublisher bidEventPublisher,
                       @Qualifier("dbBreaker") CircuitBreaker dbBreaker,
                       @Qualifier("redisBreaker") CircuitBreaker redisBreaker,
                       @Value("${rtb.min-increment:0.01}") BigDecimal minIncrement,
@@ -52,6 +58,7 @@ public class BidService {
         this.adMapper = adMapper;
         this.budgetService = budgetService;
         this.fallbackService = fallbackService;
+        this.bidEventPublisher = bidEventPublisher;
         this.dbBreaker = dbBreaker;
         this.redisBreaker = redisBreaker;
         this.minIncrement = minIncrement;
@@ -65,7 +72,7 @@ public class BidService {
 
         // 演示开关：不触达任何依赖，直接走兜底出口
         if (fallbackService.isForce()) {
-            return buildFallback(requestId, null);
+            return done(requestId, req, buildFallback(requestId, null));
         }
 
         List<Ad> candidates;
@@ -77,14 +84,14 @@ public class BidService {
                     req.getCategoryCode()));
         } catch (BreakerOpenException e) {
             log.warn("DB 熔断短路，走兜底: {}", e.toString());
-            return buildFallback(requestId, null);
+            return done(requestId, req, buildFallback(requestId, null));
         } catch (RuntimeException e) {
             log.warn("DB 检索失败，走兜底: {}", e.toString());
-            return buildFallback(requestId, null);
+            return done(requestId, req, buildFallback(requestId, null));
         }
 
         if (candidates.isEmpty()) {
-            return buildFallback(requestId, candidates);
+            return done(requestId, req, buildFallback(requestId, candidates));
         }
 
         // SQL 已按 bid DESC, id ASC 排序：从第一名开始，扣不动就顺延下一候选
@@ -106,11 +113,41 @@ public class BidService {
                 break;
             }
             if (deducted) {
-                return buildWinner(requestId, candidates, candidate, price);
+                return done(requestId, req, buildWinner(requestId, candidates, candidate, price));
             }
             // false = 余额不足（正常业务结果）→ 继续下一候选，M4 fall-through 语义不变
         }
-        return buildFallback(requestId, candidates);
+        return done(requestId, req, buildFallback(requestId, candidates));
+    }
+
+    /** M6：先发布竞价事件（旁路，不阻塞），再返回结果 */
+    private BidResult done(String requestId, BidRequest req, BidResult result) {
+        emit(requestId, req, result);
+        return result;
+    }
+
+    /** 构造并发布一条竞价事件；任何异常只记日志，不影响主链路 */
+    private void emit(String requestId, BidRequest req, BidResult r) {
+        try {
+            BidEvent e = new BidEvent();
+            e.setEventId(UUID.randomUUID().toString().replace("-", ""));
+            e.setRequestId(requestId);
+            e.setTs(System.currentTimeMillis());
+            e.setRegion(req.getRegion());
+            if (r.getWinner() != null) {
+                e.setAdId(r.getWinner().getAdId());
+                e.setAdvertiserId(r.getWinner().getAdvertiserId());
+                e.setWinBid(r.getWinner().getBid());
+            }
+            e.setPayPrice(r.getPayPrice());
+            e.setFallback(r.isFallback());
+            e.setHasAd(r.isHasAd());
+            e.setPriceMode(r.getPriceMode());
+            bidEventPublisher.publish(e);
+        } catch (Exception ex) {
+            log.warn("构造/发布竞价事件失败（忽略，不影响竞价返回）requestId={}: {}",
+                    requestId, ex.getMessage());
+        }
     }
 
     /**
