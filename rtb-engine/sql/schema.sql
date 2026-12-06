@@ -96,3 +96,32 @@ CREATE TABLE ad_freq (
   cnt   INT    NOT NULL DEFAULT 0 COMMENT '曝光频次',
   PRIMARY KEY (ad_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='M6 曝光频次';
+
+-- =====================================================================
+-- M7 竞价明细（异步落库；明细可丢）
+-- 注意：与上面的表一样，DROP 只适用于全新库；
+--       已有数据的库请执行 sql/m7-bid-log.sql（只动这一张表）。
+-- =====================================================================
+
+DROP TABLE IF EXISTS bid_log;
+CREATE TABLE bid_log (
+  id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  request_id     CHAR(32)        NOT NULL COMMENT '请求 ID（32 位无连字符 UUID）',
+  ad_id          BIGINT          NULL     COMMENT '胜出广告 ID（兜底时也为兜底广告；空广告为 NULL）',
+  advertiser_id  INT             NULL     COMMENT '广告主 ID',
+  slot_code      VARCHAR(32)     NOT NULL COMMENT '广告位',
+  region         VARCHAR(16)     NOT NULL COMMENT '地域码',
+  age            TINYINT         NOT NULL COMMENT '年龄',
+  gender         TINYINT         NOT NULL COMMENT '性别 0=未知 1=男 2=女',
+  candidate_cnt  INT             NOT NULL COMMENT '候选数',
+  match_cnt      INT             NOT NULL COMMENT '定向命中数',
+  has_ad         TINYINT         NOT NULL COMMENT '是否返回广告 1/0',
+  win_bid        DECIMAL(10,4)   NULL     COMMENT '胜出者出价（元）',
+  pay_price      DECIMAL(10,4)   NULL     COMMENT '成交价（元；兜底不计费为 NULL）',
+  cost_ms        INT             NOT NULL COMMENT '整请求耗时（ms）',
+  candidate_cost INT             NOT NULL COMMENT '候选检索耗时（ms）',
+  bill_cost      INT             NOT NULL COMMENT '计费耗时（ms）',
+  bid_at         DATETIME(3)     NOT NULL COMMENT '竞价时间（毫秒精度）',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_request (request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='M7 竞价明细（可丢）';

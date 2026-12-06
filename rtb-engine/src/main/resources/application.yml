@@ -7,7 +7,9 @@ spring:
 
   datasource:
     # 本地演示库：root 空密码，仅限本机；characterEncoding 显式声明避免中文乱码
-    url: jdbc:mysql://127.0.0.1:3306/rtb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=UTF-8
+    # M7 关键参数 rewriteBatchedStatements：不加时驱动会把 batchUpdate 拆成多条 INSERT 逐条发送，
+    # 「批量」只是假象；加上后合并成多值 INSERT（INSERT ... VALUES (...),(...)）
+    url: jdbc:mysql://127.0.0.1:3306/rtb?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=UTF-8&rewriteBatchedStatements=true
     username: root
     password:
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -84,6 +86,12 @@ rtb:
   fallback:
     enabled: true
     force: false
+  # M7：竞价明细异步落库（本地有界队列 + 后台攒批刷盘；明细可丢，绝不阻塞主链路）
+  detail:
+    queue-cap: 10000      # ArrayBlockingQueue 容量；满了 offer 失败 → 丢弃 + 采样日志
+    batch-size: 500       # 一批最多条数，攒满即刷
+    flush-ms: 200         # 停留预算：自本批第一条起最多等多久，与 batch-size 先到先刷
+    sync-insert: false    # true = 同步单条 INSERT（M1 基线），供 A/B 对照；正常压测保持 false
 
 management:
   endpoints:

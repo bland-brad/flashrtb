@@ -13,7 +13,7 @@
 flashrtb/
 ├── _references/rtb-bidding-engine/   # 上游参考项目，只读蓝图（含完整实现、sql、设计文档）
 ├── rtb-engine/                        # 从零实现的项目：Spring Boot 3.2.5 + compose + sql + scripts/ 压测脚本
-├── docs/                              # 学习笔记与实验记录（M0–M6）
+├── docs/                              # 学习笔记与实验记录（M0–M7）
 ├── .gitignore                         # 忽略 _references/ 与 target/
 └── AGENTS.md
 ```
@@ -26,7 +26,7 @@ flashrtb/
 | Docker Desktop | 运行中，VM 内存约 8.3G |
 | 镜像 | `mysql:8.0` / `redis:7-alpine` / `apache/kafka:3.7.0` 本地已有，无需重拉 |
 | 容器 / 数据卷 | flashrtb-mysql / flashrtb-redis / flashrtb-kafka 三容器 healthy、仅命名卷；`rtb` 库含 ad/ad_target（200/800）与 M6 四张消费表；Kafka 主题 `bid_event` 3 分区 |
-| 当前数据状态 | M6 实验后：billing_event=10 / processed_event=30 / impressions=10 / ad_freq.cnt=10；ad6 当日预算耗尽，胜者 fall-through 至 ad46（恢复：`DEL budget:6:<yyyyMMdd>`） |
+| 当前数据状态 | M7 实验后：billing_event=2130 / processed_event=6390 / impressions=2130 / ad_freq.cnt=2130 / bid_log=200（压测共 2120 请求，留存最后一轮明细）；当日预算 key 已清空（下次请求按种子重新播种）；8080 应用未运行 |
 | 端口 | 3306 / 6379 / 9092 由容器映射；8080 应用端口（当前应用未运行） |
 
 ## 重建与开发时的已知坑
@@ -40,6 +40,9 @@ flashrtb/
 - M6：`processed_event` 与 Kafka 位点是两套独立状态；重建/清空去重表后重放历史消息会重新计数（不是幂等失效）。
 - M6：消费失败默认是有限次立即重试后跳过；已配 `DefaultErrorHandler`（2s × 30）并在耗尽后日志跳过。超过窗口仍会丢事件，生产用 DLT / outbox。
 - M6：停机窗口事件必然丢失——`send()` 同步失败时消息未入 buffer，恢复后无补投；M7 的有界队列只服务可丢明细，不解决计费事件可靠性。
+- M7：`batchUpdate` 必须配 `rewriteBatchedStatements=true`，否则驱动拆成逐条 INSERT，「批量」是假象。
+- M7：队列满用 `offer()` 不用 `put()`；实测缩小容量不必然大量丢弃——linger 期间刷盘线程持续 `poll` 吸纳，队列持续满的前提是刷盘停摆（DB 慢查询/锁），做大丢弃实验要卡住刷盘线程。
+- M7：A/B 压测每轮前必须清空当日预算 key，否则两轮请求路径构成不同（预算耗尽后全走兜底），数据不可比。
 
 ## 实现里程碑
 
@@ -77,19 +80,23 @@ flashrtb/
 - **M4 已完成（复述待答）**：二价定价 `min(自价, 次高 + 最小加价)` 抽为纯函数 `calcPrice`（4 个 JUnit 用例，断言用 compareTo）；配置 `rtb.min-increment=0.01`；BidService 改为逐候选循环、扣成交价 price、成功 `priceMode=1`，扣不动顺延下一候选（fall-through），全部扣不动才 `hasAd=false`。实验四场景全达标：常规 winner=6/payPrice=0.51、fall-through winner=46/payPrice=0.31、单候选 winner=6/payPrice=0.75、全失败 hasAd=false；实验后数据已恢复（bid=0.75/status=1、当日 key 清空）。两个实验发现：教程场景 1 须先下架 126/166（同为 0.75，否则次高变 0.75）；DEL budget 后 Lua 重播种会将 spent 一并归零，验收按增量。技术与复述参考答案见 `docs/M4-二价计费.md`。
 - **M5 已完成（复述待答）**：三层超时落地（Hikari `connection-timeout=1000` / MyBatis 全局 `default-statement-timeout=3` + 热路径 XML `timeout="1"` / SQL hint `MAX_EXECUTION_TIME(800)` / Redis `200ms`）。自写熔断器 `CircuitBreaker`（TDD 6 单测；`enter()` 在 try 外、短路不计数、HALF_OPEN 单探针、时钟注入）+ `ResilienceConfig` 按依赖隔离双实例（DB / Redis）；`FallbackService`（`fallback:ad` 启动 SET NX 播种、无 TTL、读失败/坏 JSON 回退进程内静态常量、`enabled/force` 开关，Mockito 5 单测）；BidService 重构（`nanoTime` deadline、双熔断、六失败出口统一收敛 `buildFallback`，余额不足 false 继续 fall-through）。实测：单测 16/16；SLEEP+hint 对照 2.06s(返回 0) vs 0.86s(返回 1 被中断)；停 MySQL req1–5 各 ~1.01s（Hikari 1000ms 精确生效）、req6 起 4–5ms 熔断短路；停 Redis 因连接 RST 全程 fast-fail ~5ms（教程预期 200ms 不成立：200ms 是「连接存活但不响应」上限）；A/B `enabled=false` 空广告率 100% vs 兜底开启 0%；`force=true` 全量兜底不计费；32 次演练请求全部 200，每场恢复首探针即成功。副产物：ad6 当日预算累计耗尽后 fall-through 至 ad46（非故障，日志无熔断记录；如需恢复基线 `DEL budget:6:<yyyyMMdd>`）。四张数据表、偏差分析与 §5 三题参考答案见 `docs/M5-韧性-实验记录.md`。
 - **M6 已完成（复述待答）**：Kafka 三消费组 + `processed_event(event_id, grp)` 幂等；`max.block.ms=200` 修复 send 元数据阻塞；新增 `DefaultErrorHandler`（2s × 30 退避，耗尽日志跳过）。实测：两轮重放第二轮零变化；停 Kafka 主链路 ~215ms 收敛、窗口事件全丢；失败重投演练（改名 billing_event）重试 3 次后恢复成功、无重复行。实验记录见 `docs/M6-事件旁路-实验记录.md`。
-- 下一步：M7 —— 竞价明细异步落库（有界队列 + 攒批刷盘，主链路不阻塞、队列满丢弃）。
-- M3-M6 复述参考答案已入 docs（M3-M5 见 `docs/复述-M3-M4-M5.md`，M6 见 `docs/复述-M6.md`）；AI 代答，口头自述与抽查仍待做（含检查点 1–4 的记账问题）。
+- **M7 已完成（复述待答）**：`BidDetailBuffer`（`ArrayBlockingQueue(10000)` + daemon 刷盘线程；batchSize=500 / flushMs=200 先到先刷，停留预算从第一条起算；offer 满即丢 + dropped 采样日志；失败整批丢弃不卡后续；destroy 先 join(3s) 再 drain）；BidService 三段计时（candidateCost / billCost / costMs）+ `done()` 统一出口入队；JDBC URL 加 `rewriteBatchedStatements=true`；`rtb.detail.sync-insert` 开关做 A/B；脚本 `scripts/m7-detail-stress.sh`。实测：干净 A/B（每轮重置预算）27.6/166.4ms vs 19.1/146.2ms，均 200/200 行；1000 请求分 14 批（~200ms 节奏，333 req/s 攒不满 500，batch-size 只是上限）；cap=10 实验 100/100 请求全 200、dropped=2、WARN 采样 1 条（队列持续满的前提是刷盘停摆，非常态）；SIGTERM 后 670ms 停机、bid_log=100/100（drain 生效）；M6 旁路零缺口（2130 事件 / 6390=2130×3）。记录与复述参考答案见 `docs/M7-明细异步落库-实验记录.md`。
+- 下一步：M8 —— 自写熔断替换为 Sentinel（同一故障演练对比开闸 / 自愈）；任务卡与教程待发。
+- M3-M7 复述参考答案已入 docs（M3-M5 见 `docs/复述-M3-M4-M5.md`，M6 见 `docs/复述-M6.md`，M7 见实验记录 §8）；AI 代答，口头自述与抽查仍待做（含检查点 1–4 的记账问题）。
 
 ## 本项目代码地图
 
-- `rtb-engine/src/main/java/com/rtb/service/BidService.java` — 主链路 + 二价 + fall-through + 兜底 + 事件发送
+- `rtb-engine/src/main/java/com/rtb/service/BidService.java` — 主链路 + 二价 + fall-through + 兜底 + 事件发送 + 明细计时/入队
+- `service/BidDetailBuffer` — M7 明细异步落库（有界队列 + 攒批刷盘，sync-insert A/B 开关）
+- `entity/BidLog` — bid_log 行映射
 - `service/BudgetService` — Redis 扣减（naive / Lua 双实现开关）
 - `service/FallbackService` — 兜底广告（enabled / force）
 - `resilience/` — 自写 CircuitBreaker + 按依赖隔离的双实例配置
 - `mq/BidEventPublisher`、`config/KafkaTopicConfig`、`config/KafkaErrorHandlerConfig`
 - `consumer/` — billing-recon / hourly-preagg / freq-antifraud 三个消费组
-- `sql/schema.sql`（全量）、`sql/seed.sql`、`sql/m6-consumer-tables.sql`（增量）
+- `sql/schema.sql`（全量）、`sql/seed.sql`、`sql/m6-consumer-tables.sql`（增量）、`sql/m7-bid-log.sql`（增量）
 - `scripts/m3-budget-stress.sh` — M3 预算压测脚本
+- `scripts/m7-detail-stress.sh` — M7 明细落库压测脚本（耗时 + 行数 + dropped 推算）
 
 ## 参考代码地图（上游，只读）
 
