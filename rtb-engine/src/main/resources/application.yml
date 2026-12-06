@@ -71,6 +71,15 @@ rtb:
     mode: lua
   # M4：二价计费的最小加价（元）
   min-increment: 0.01
+  # M9：候选检索参数
+  query:
+    # 候选集上限：fall-through 只需要前列候选，LIMIT 改变候选集大小是可接受的取舍
+    limit: 50
+  # M9 优化 B：热点组合本地缓存；enabled=false 直通 DB 做 A/B
+  # 默认开启（A/B 实测 155 → 约 16k QPS，P99 428ms → 5ms；代价是 TTL 内的新广告延迟）
+  cache:
+    enabled: true
+    ttl-ms: 2000          # 新广告/下架最多延迟一个 TTL 可见，不宜过长
   # M6：竞价事件主题与分区数
   kafka:
     topic: bid_event
@@ -104,7 +113,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       show-details: always

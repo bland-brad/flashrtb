@@ -1,0 +1,14 @@
+-- =====================================================================
+-- M9 优化 A：检索复合索引（10 万广告规模下配合 LIMIT 使用）
+-- =====================================================================
+-- 执行：docker exec -i flashrtb-mysql mysql -uroot rtb < sql/m9-retrieval-index.sql
+-- 注意：重复执行会报 Duplicate key name 'idx_retrieval'，说明索引已存在。
+--
+-- 作用（实测见 docs/M9-压测与优化-实验记录.md）：
+--   不加索引时优化器对检索 SQL 选 ad 全表扫 10 万行 + filesort，
+--   50 并发下 MySQL 打满 12 核、吞吐仅 ~92 QPS；
+--   加上本索引后优化器改为从 ad_target.idx_dim_lookup 倒排驱动
+--   （索引本身未出现在访问路径里，它改变的是 join 顺序的代价模型），
+--   单查询 ~15ms，吞吐 ~155 QPS。
+-- =====================================================================
+ALTER TABLE ad ADD KEY idx_retrieval (status, category_code, bid, id);

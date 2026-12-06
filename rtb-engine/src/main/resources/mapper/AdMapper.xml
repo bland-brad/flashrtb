@@ -32,6 +32,7 @@
     WHERE a.status = 1
       AND a.category_code = #{categoryCode}
     ORDER BY a.bid DESC, a.id ASC
+    LIMIT #{limit}
   </select>
 
 </mapper>

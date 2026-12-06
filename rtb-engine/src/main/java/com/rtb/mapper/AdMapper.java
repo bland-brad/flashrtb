@@ -20,5 +20,6 @@ public interface AdMapper {
     List<Ad> findCandidates(@Param("region") String region,
                             @Param("ageBucket") String ageBucket,
                             @Param("gender") String gender,
-                            @Param("categoryCode") String categoryCode);
+                            @Param("categoryCode") String categoryCode,
+                            @Param("limit") int limit);
 }

@@ -7,7 +7,6 @@ import com.rtb.dto.BidRequest;
 import com.rtb.dto.BidResult;
 import com.rtb.entity.Ad;
 import com.rtb.entity.BidLog;
-import com.rtb.mapper.AdMapper;
 import com.rtb.mq.BidEventPublisher;
 import com.rtb.resilience.BreakerGate;
 import com.rtb.resilience.BreakerOpenException;
@@ -46,7 +45,7 @@ public class BidService {
     /** topCandidates 最多返回条数，演示“为什么是它赢”足够 */
     private static final int TOP_N = 10;
 
-    private final AdMapper adMapper;
+    private final CandidateCacheService candidateCacheService;
     private final BudgetService budgetService;
     private final FallbackService fallbackService;
     private final BidEventPublisher bidEventPublisher;
@@ -56,7 +55,7 @@ public class BidService {
     private final BigDecimal minIncrement;
     private final long totalTimeoutMs;
 
-    public BidService(AdMapper adMapper,
+    public BidService(CandidateCacheService candidateCacheService,
                       BudgetService budgetService,
                       FallbackService fallbackService,
                       BidEventPublisher bidEventPublisher,
@@ -65,7 +64,7 @@ public class BidService {
                       @Qualifier("redisBreaker") BreakerGate redisBreaker,
                       @Value("${rtb.min-increment:0.01}") BigDecimal minIncrement,
                       @Value("${rtb.timeout.total-ms:1000}") long totalTimeoutMs) {
-        this.adMapper = adMapper;
+        this.candidateCacheService = candidateCacheService;
         this.budgetService = budgetService;
         this.fallbackService = fallbackService;
         this.bidEventPublisher = bidEventPublisher;
@@ -92,7 +91,7 @@ public class BidService {
         List<Ad> candidates;
         long candidateStart = System.nanoTime();
         try {
-            candidates = dbBreaker.call(() -> adMapper.findCandidates(
+            candidates = dbBreaker.call(() -> candidateCacheService.findCandidates(
                     req.getRegion(),
                     TargetingMapper.toAgeBucket(req.getAge()),
                     TargetingMapper.toGender(req.getGender()),
